@@ -1,4 +1,4 @@
-name: Render Zelva 20s 3D Video (Blender 4.2 Background)
+name: Render Zelva 20s 3D Video v2 (Fixed)
 
 on:
   workflow_dispatch:
@@ -8,9 +8,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Install Blender 4.2.3 LTS & FFmpeg
+      - name: Install Blender 4.2.3 LTS & Headless Libs
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libgl1 libxi6 libxrender1 libxkbcommon0
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libgl1 libegl1 libsm6 libxext6 libxi6 libxrender1 libxfixes3 libxxf86vm1 libxrandr2 libxkbcommon0
           mkdir -p $HOME/zelva/assets $HOME/zelva/frames $HOME/zelva/blender
           wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz -O /tmp/blender.tar.xz
           tar -xf /tmp/blender.tar.xz -C $HOME/zelva/blender --strip-components=1
@@ -45,7 +46,16 @@ jobs:
           FRAMES_DIR = os.path.join(WORK_DIR, "frames")
           os.makedirs(FRAMES_DIR, exist_ok=True)
           
-          bpy.ops.wm.read_factory_settings(use_empty=True)
+          # IMPORTANT: use_empty=False keeps built-in add-ons (io_scene_gltf2, cycles) enabled!
+          bpy.ops.wm.read_factory_settings(use_empty=False)
+          for obj in list(bpy.data.objects):
+              bpy.data.objects.remove(obj, do_unlink=True)
+          
+          try:
+              bpy.ops.preferences.addon_enable(module="io_scene_gltf2")
+          except Exception:
+              pass
+          
           scene = bpy.context.scene
           scene.frame_start = 1
           scene.frame_end = 480
@@ -53,7 +63,7 @@ jobs:
           scene.render.resolution_percentage = 100
           scene.render.image_settings.file_format = "JPEG"
           scene.render.image_settings.quality = 92
-          scene.render.use_overwrite = False  # Smart Resume: skip already rendered frames!
+          scene.render.use_overwrite = False
           scene.render.use_persistent_data = True
           scene.render.use_motion_blur = True
           scene.render.motion_blur_shutter = 0.55
@@ -63,7 +73,6 @@ jobs:
           scene.cycles.use_adaptive_sampling = True
           
           if MODE == "CPU":
-              # Optimized for GitHub Actions 4-core CPU (~15-22 min total for 480 frames)
               scene.render.resolution_x = 540
               scene.render.resolution_y = 960
               scene.cycles.device = "CPU"
@@ -72,9 +81,8 @@ jobs:
               scene.cycles.max_bounces = 2
               scene.cycles.diffuse_bounces = 1
               scene.cycles.glossy_bounces = 1
-              print("[CPU-MODE] 540x960 (upscaled to 720x1280 in ffmpeg), 8 samples + OIDN")
+              print("[CPU-MODE] 540x960, 8 samples + OIDN", flush=True)
           else:
-              # Optimized for Colab T4 GPU (~8-14 min total for 480 frames)
               scene.render.resolution_x = 720
               scene.render.resolution_y = 1280
               scene.cycles.samples = 18
@@ -82,49 +90,55 @@ jobs:
               scene.cycles.max_bounces = 4
               scene.cycles.diffuse_bounces = 2
               scene.cycles.glossy_bounces = 2
-              prefs = bpy.context.preferences.addons["cycles"].preferences
               gpu_ok = False
-              for backend in ("OPTIX", "CUDA"):
-                  try:
-                      prefs.compute_device_type = backend
-                      prefs.get_devices()
-                      gpus = [d for d in prefs.devices if d.type != "CPU"]
-                      if gpus:
-                          for d in prefs.devices:
-                              d.use = (d.type != "CPU")
-                          scene.cycles.device = "GPU"
-                          gpu_ok = True
-                          print(f"[GPU-MODE] Active Cycles {backend} ({len(gpus)} GPU)")
-                          break
-                  except Exception as exc:
-                      print(f"[GPU-MODE] {backend} skipped: {exc}")
+              try:
+                  prefs = bpy.context.preferences.addons["cycles"].preferences
+                  for backend in ("OPTIX", "CUDA"):
+                      try:
+                          prefs.compute_device_type = backend
+                          prefs.get_devices()
+                          gpus = [d for d in prefs.devices if d.type != "CPU"]
+                          if gpus:
+                              for d in prefs.devices:
+                                  d.use = (d.type != "CPU")
+                              scene.cycles.device = "GPU"
+                              gpu_ok = True
+                              print(f"[GPU-MODE] Active Cycles {backend} ({len(gpus)} GPU)", flush=True)
+                              break
+                      except Exception as exc:
+                          print(f"[GPU-MODE] {backend} skip: {exc}", flush=True)
+              except Exception as exc:
+                  print(f"[GPU-MODE] prefs skip: {exc}", flush=True)
               if not gpu_ok:
                   scene.cycles.device = "CPU"
                   scene.cycles.samples = 10
-                  print("[WARN] GPU not detected, falling back to CPU")
+                  print("[WARN] GPU not detected, falling back to CPU", flush=True)
           
-          # Vibrant High-Contrast AgX + Crisp Black Ink Freestyle Outlines
-          scene.view_settings.view_transform = "AgX"
+          # Vibrant High-Contrast AgX + Safe Freestyle Black Ink Outlines
           try:
+              scene.view_settings.view_transform = "AgX"
               scene.view_settings.look = "AgX - High Contrast"
           except Exception:
-              scene.view_settings.look = "None"
+              pass
           scene.view_settings.exposure = 0.35
           
-          scene.render.use_freestyle = True
-          scene.render.line_thickness_mode = "ABSOLUTE"
-          scene.render.line_thickness = 1.6
-          vl = scene.view_layers[0]
-          vl.use_freestyle = True
-          ls = vl.freestyle_settings.linesets[0] if vl.freestyle_settings.linesets else vl.freestyle_settings.linesets.new("ZelvaInk")
-          ls.select_silhouette = True
-          ls.select_crease = True
-          ls.select_border = True
-          ls.linestyle.color = (0.04, 0.04, 0.07)
-          ls.linestyle.thickness = 1.6
+          try:
+              scene.render.use_freestyle = True
+              scene.render.line_thickness_mode = "ABSOLUTE"
+              scene.render.line_thickness = 1.6
+              vl = scene.view_layers[0]
+              vl.use_freestyle = True
+              ls = vl.freestyle_settings.linesets[0] if vl.freestyle_settings.linesets else vl.freestyle_settings.linesets.new("ZelvaInk")
+              ls.select_silhouette = True
+              ls.select_crease = True
+              ls.select_border = True
+              ls.linestyle.color = (0.04, 0.04, 0.07)
+              ls.linestyle.thickness = 1.6
+          except Exception as exc:
+              print(f"[WARN] Freestyle skipped: {exc}", flush=True)
           
           # World Sunset Backdrop
-          world = bpy.data.worlds.new("ZelvaWorld")
+          world = scene.world or bpy.data.worlds.new("ZelvaWorld")
           scene.world = world
           world.use_nodes = True
           wn = world.node_tree.nodes
@@ -154,6 +168,7 @@ jobs:
           
           def import_glb(fname, name, scale, loc, rot_z=0.0):
               fp = os.path.join(ASSETS_DIR, fname)
+              assert os.path.exists(fp), f"Asset missing: {fp}"
               before = set(bpy.data.objects)
               bpy.ops.import_scene.gltf(filepath=fp)
               objs = [o for o in bpy.data.objects if o not in before]
@@ -165,7 +180,7 @@ jobs:
               root.scale = (scale, scale, scale)
               root.location = loc
               root.rotation_euler = (0.0, 0.0, rot_z)
-              print(f"[ASSET] Loaded {fname} -> {name} ({len(objs)} objs)")
+              print(f"[ASSET] Loaded {fname} -> {name} ({len(objs)} objs)", flush=True)
               return root
           
           import_glb("LittlestTokyo.glb", "EnvCity", 0.024, tjs_to_b(0.0, 3.9, -3.2))
@@ -194,7 +209,7 @@ jobs:
           bsdf.inputs["Emission Strength"].default_value = 9.0
           l_obj.data.materials.append(l_mat)
           
-          # EXACT 14-Move Zelva Camera Choreography (7.0 moves/10s + Snappy Exponential + Impact Shake)
+          # EXACT 14-Move Zelva Camera Choreography
           cam_data = bpy.data.cameras.new("ZelvaCam")
           cam_data.clip_start = 0.1
           cam_data.clip_end = 200.0
@@ -262,15 +277,17 @@ jobs:
               cam_data.keyframe_insert(data_path="lens", frame=fr)
           
           scene.render.filepath = os.path.join(FRAMES_DIR, "frame_")
+          print("[RENDER] Starting 480-frame render...", flush=True)
           bpy.ops.render.render(animation=True)
-          print("[OK] Full 480-frame render complete!")
+          print("[OK] Full 480-frame render complete!", flush=True)
           BLENDER_EOF
-          $HOME/zelva/blender/blender --background --python $HOME/zelva/scene.py -- --mode CPU --workdir $HOME/zelva
+          $HOME/zelva/blender/blender --background --python-exit-code 1 --python $HOME/zelva/scene.py -- --mode CPU --workdir $HOME/zelva
+          ls -la $HOME/zelva/frames | head -n 10
 
       - name: Synthesize Synced Whoosh Audio & Export 720x1280 MP4
         run: |
           python3 - << 'PY_EOF'
-          import os, subprocess, wave, math, struct, random
+          import os, wave, math, struct, random
           sr, dur = 44100, 20.0
           n = int(sr * dur)
           bursts = (1.35, 3.0, 4.8, 6.6, 8.4, 10.35, 12.35, 14.45, 16.35)

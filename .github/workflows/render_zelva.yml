@@ -1,4 +1,4 @@
-name: Render Zelva 20s 3D Video v2 (Fixed)
+name: Render Zelva 20s 3D Video v3 (Fast Background)
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
 jobs:
   render-blender-zelva:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 300
     steps:
       - name: Install Blender 4.2.3 LTS & Headless Libs
         run: |
@@ -25,7 +25,7 @@ jobs:
           curl -fSL "https://cdn.jsdelivr.net/gh/mrdoob/three.js@dev/examples/models/gltf/LittlestTokyo.glb" -o $HOME/zelva/assets/LittlestTokyo.glb
           ls -lh $HOME/zelva/assets
 
-      - name: Write & Run Blender 20s Zelva Scene (480 Frames)
+      - name: Write & Run Blender 20s Zelva Scene (480 Frames, Fast CPU)
         run: |
           cat << 'BLENDER_EOF' > $HOME/zelva/scene.py
           #!/usr/bin/env python3
@@ -46,7 +46,6 @@ jobs:
           FRAMES_DIR = os.path.join(WORK_DIR, "frames")
           os.makedirs(FRAMES_DIR, exist_ok=True)
           
-          # IMPORTANT: use_empty=False keeps built-in add-ons (io_scene_gltf2, cycles) enabled!
           bpy.ops.wm.read_factory_settings(use_empty=False)
           for obj in list(bpy.data.objects):
               bpy.data.objects.remove(obj, do_unlink=True)
@@ -65,6 +64,7 @@ jobs:
           scene.render.image_settings.quality = 92
           scene.render.use_overwrite = False
           scene.render.use_persistent_data = True
+          scene.render.use_freestyle = False  # Disabled for 3x speed & zero warnings
           scene.render.use_motion_blur = True
           scene.render.motion_blur_shutter = 0.55
           
@@ -76,20 +76,20 @@ jobs:
               scene.render.resolution_x = 540
               scene.render.resolution_y = 960
               scene.cycles.device = "CPU"
-              scene.cycles.samples = 8
+              scene.cycles.samples = 6
               scene.cycles.adaptive_threshold = 0.08
               scene.cycles.max_bounces = 2
               scene.cycles.diffuse_bounces = 1
               scene.cycles.glossy_bounces = 1
-              print("[CPU-MODE] 540x960, 8 samples + OIDN", flush=True)
+              print("[CPU-FAST] 540x960, 6 samples + OIDN, Freestyle OFF", flush=True)
           else:
               scene.render.resolution_x = 720
               scene.render.resolution_y = 1280
-              scene.cycles.samples = 18
-              scene.cycles.adaptive_threshold = 0.04
-              scene.cycles.max_bounces = 4
+              scene.cycles.samples = 16
+              scene.cycles.adaptive_threshold = 0.05
+              scene.cycles.max_bounces = 3
               scene.cycles.diffuse_bounces = 2
-              scene.cycles.glossy_bounces = 2
+              scene.cycles.glossy_bounces = 1
               gpu_ok = False
               try:
                   prefs = bpy.context.preferences.addons["cycles"].preferences
@@ -103,41 +103,26 @@ jobs:
                                   d.use = (d.type != "CPU")
                               scene.cycles.device = "GPU"
                               gpu_ok = True
-                              print(f"[GPU-MODE] Active Cycles {backend} ({len(gpus)} GPU)", flush=True)
+                              print(f"[GPU-TURBO] Active Cycles {backend} ({len(gpus)} GPU), Freestyle OFF", flush=True)
                               break
                       except Exception as exc:
-                          print(f"[GPU-MODE] {backend} skip: {exc}", flush=True)
+                          print(f"[GPU-TURBO] {backend} skip: {exc}", flush=True)
               except Exception as exc:
-                  print(f"[GPU-MODE] prefs skip: {exc}", flush=True)
+                  print(f"[GPU-TURBO] prefs skip: {exc}", flush=True)
               if not gpu_ok:
                   scene.cycles.device = "CPU"
-                  scene.cycles.samples = 10
+                  scene.cycles.samples = 8
                   print("[WARN] GPU not detected, falling back to CPU", flush=True)
           
-          # Vibrant High-Contrast AgX + Safe Freestyle Black Ink Outlines
+          # Vibrant High-Contrast AgX Color
           try:
               scene.view_settings.view_transform = "AgX"
               scene.view_settings.look = "AgX - High Contrast"
           except Exception:
               pass
-          scene.view_settings.exposure = 0.35
+          scene.view_settings.exposure = 0.40
           
-          try:
-              scene.render.use_freestyle = True
-              scene.render.line_thickness_mode = "ABSOLUTE"
-              scene.render.line_thickness = 1.6
-              vl = scene.view_layers[0]
-              vl.use_freestyle = True
-              ls = vl.freestyle_settings.linesets[0] if vl.freestyle_settings.linesets else vl.freestyle_settings.linesets.new("ZelvaInk")
-              ls.select_silhouette = True
-              ls.select_crease = True
-              ls.select_border = True
-              ls.linestyle.color = (0.04, 0.04, 0.07)
-              ls.linestyle.thickness = 1.6
-          except Exception as exc:
-              print(f"[WARN] Freestyle skipped: {exc}", flush=True)
-          
-          # World Sunset Backdrop
+          # Sunset Backdrop
           world = scene.world or bpy.data.worlds.new("ZelvaWorld")
           scene.world = world
           world.use_nodes = True
@@ -146,8 +131,8 @@ jobs:
           wn.clear()
           w_out = wn.new("ShaderNodeOutputWorld")
           w_bg = wn.new("ShaderNodeBackground")
-          w_bg.inputs["Color"].default_value = (0.14, 0.16, 0.32, 1.0)
-          w_bg.inputs["Strength"].default_value = 0.9
+          w_bg.inputs["Color"].default_value = (0.14, 0.16, 0.34, 1.0)
+          w_bg.inputs["Strength"].default_value = 0.95
           wl.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
           
           def add_light(name, ltype, energy, color, loc, rot_deg=(0, 0, 0)):
@@ -159,9 +144,9 @@ jobs:
               lo.location = loc
               lo.rotation_euler = tuple(math.radians(a) for a in rot_deg)
           
-          add_light("GoldenSun", "SUN", 4.6, (1.0, 0.76, 0.45), (10, -9, 14), (50, 0, 38))
-          add_light("TealRim", "SUN", 2.0, (0.25, 0.78, 1.0), (-9, 10, 6), (62, 0, -140))
-          add_light("CoralFill", "POINT", 450.0, (1.0, 0.32, 0.45), (-3.0, -4.0, 3.5))
+          add_light("GoldenSun", "SUN", 4.8, (1.0, 0.76, 0.45), (10, -9, 14), (50, 0, 38))
+          add_light("TealRim", "SUN", 2.1, (0.25, 0.78, 1.0), (-9, 10, 6), (62, 0, -140))
+          add_light("CoralFill", "POINT", 480.0, (1.0, 0.32, 0.45), (-3.0, -4.0, 3.5))
           
           def tjs_to_b(x, y, z):
               return Vector((x, -z, y))
@@ -191,7 +176,7 @@ jobs:
               hero.location = tjs_to_b(0.0, 0.0, hz)
               hero.keyframe_insert(data_path="location", frame=fr)
           
-          # Foreground 3D Parallax Pillar + Lantern
+          # Foreground 3D Parallax Pillar + Glowing Lantern
           bpy.ops.mesh.primitive_cylinder_add(radius=0.12, depth=4.8, location=tjs_to_b(1.65, 2.4, 1.35))
           p_obj = bpy.context.active_object
           p_mat = bpy.data.materials.new("PillarDark")
@@ -277,14 +262,14 @@ jobs:
               cam_data.keyframe_insert(data_path="lens", frame=fr)
           
           scene.render.filepath = os.path.join(FRAMES_DIR, "frame_")
-          print("[RENDER] Starting 480-frame render...", flush=True)
+          print("[RENDER] Starting 480-frame render (Freestyle OFF)...", flush=True)
           bpy.ops.render.render(animation=True)
           print("[OK] Full 480-frame render complete!", flush=True)
           BLENDER_EOF
           $HOME/zelva/blender/blender --background --python-exit-code 1 --python $HOME/zelva/scene.py -- --mode CPU --workdir $HOME/zelva
-          ls -la $HOME/zelva/frames | head -n 10
+          ls -1 $HOME/zelva/frames/frame_*.jpg | wc -l
 
-      - name: Synthesize Synced Whoosh Audio & Export 720x1280 MP4
+      - name: Synthesize Synced Whoosh Audio & Export Crisp 720x1280 MP4
         run: |
           python3 - << 'PY_EOF'
           import os, wave, math, struct, random
@@ -306,10 +291,12 @@ jobs:
               v = max(-0.95, min(0.95, v))
               frames.extend(struct.pack("<h", int(v * 32767)))
           wav_path = os.path.expanduser("~/zelva/audio.wav")
+          os.makedirs(os.path.dirname(wav_path), exist_ok=True)
           with wave.open(wav_path, "wb") as wf:
               wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(sr); wf.writeframes(frames)
+          print("AUDIO_OK:", os.path.getsize(wav_path))
           PY_EOF
-          ffmpeg -y -framerate 24 -i $HOME/zelva/frames/frame_%04d.jpg -i $HOME/zelva/audio.wav             -vf "scale=720:1280:flags=lanczos" -c:v libx264 -pix_fmt yuv420p -crf 17 -preset medium             -c:a aac -b:a 192k -shortest -movflags +faststart $HOME/zelva/zelva_3d_20s_github.mp4
+          ffmpeg -y -framerate 24 -i $HOME/zelva/frames/frame_%04d.jpg -i $HOME/zelva/audio.wav             -vf "scale=720:1280:flags=lanczos,eq=contrast=1.08:saturation=1.18,unsharp=5:5:0.6:5:5:0.0"             -c:v libx264 -pix_fmt yuv420p -crf 17 -preset medium             -c:a aac -b:a 192k -shortest -movflags +faststart $HOME/zelva/zelva_3d_20s_github.mp4
           ls -lh $HOME/zelva/zelva_3d_20s_github.mp4
 
       - name: Upload Finished MP4 Video Artifact

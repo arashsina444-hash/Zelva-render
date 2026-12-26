@@ -1,307 +1,494 @@
-name: Render Zelva 20s 3D Video v3 (Fast Background)
+name: Render Zelva 9.7s Director Video (Fast 3D WebGL)
 
 on:
   workflow_dispatch:
 
 jobs:
-  render-blender-zelva:
+  render-zelva-webgl:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 30
+
     steps:
-      - name: Install Blender 4.2.3 LTS & Headless Libs
+      - name: Install Playwright Chromium & FFmpeg
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg libgl1 libegl1 libsm6 libxext6 libxi6 libxrender1 libxfixes3 libxxf86vm1 libxrandr2 libxkbcommon0
-          mkdir -p $HOME/zelva/assets $HOME/zelva/frames $HOME/zelva/blender
-          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz -O /tmp/blender.tar.xz
-          tar -xf /tmp/blender.tar.xz -C $HOME/zelva/blender --strip-components=1
-          rm /tmp/blender.tar.xz
-          $HOME/zelva/blender/blender --version
+          sudo apt-get install -y -qq ffmpeg curl
+          pip install -q playwright
+          playwright install chromium
+          playwright install-deps chromium
 
-      - name: Download Real 3D Volumetric GLB Assets
+      - name: Prepare Workspace & Local Three.js
         run: |
-          curl -fSL "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb" -o $HOME/zelva/assets/Soldier.glb
-          curl -fSL "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/RobotExpressive/RobotExpressive.glb" -o $HOME/zelva/assets/RobotExpressive.glb
-          curl -fSL "https://cdn.jsdelivr.net/gh/mrdoob/three.js@dev/examples/models/gltf/LittlestTokyo.glb" -o $HOME/zelva/assets/LittlestTokyo.glb
-          ls -lh $HOME/zelva/assets
+          mkdir -p $HOME/zelva_render/frames
+          curl -fSL "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" -o $HOME/zelva_render/three.min.js
+          ls -lh $HOME/zelva_render/three.min.js
 
-      - name: Write & Run Blender 20s Zelva Scene (480 Frames, Fast CPU)
+      - name: Write Exact Camera Plan & 3D Scene
         run: |
-          cat << 'BLENDER_EOF' > $HOME/zelva/scene.py
-          #!/usr/bin/env python3
-          import math, os, sys
-          import bpy
-          from mathutils import Vector
-          
-          MODE = "GPU"
-          WORK_DIR = "/content/zelva_render"
-          if "--" in sys.argv:
-              extra = sys.argv[sys.argv.index("--") + 1:]
-              if "--mode" in extra:
-                  MODE = extra[extra.index("--mode") + 1].upper()
-              if "--workdir" in extra:
-                  WORK_DIR = extra[extra.index("--workdir") + 1]
-          
-          ASSETS_DIR = os.path.join(WORK_DIR, "assets")
-          FRAMES_DIR = os.path.join(WORK_DIR, "frames")
-          os.makedirs(FRAMES_DIR, exist_ok=True)
-          
-          bpy.ops.wm.read_factory_settings(use_empty=False)
-          for obj in list(bpy.data.objects):
-              bpy.data.objects.remove(obj, do_unlink=True)
-          
-          try:
-              bpy.ops.preferences.addon_enable(module="io_scene_gltf2")
-          except Exception:
-              pass
-          
-          scene = bpy.context.scene
-          scene.frame_start = 1
-          scene.frame_end = 480
-          scene.render.fps = 24
-          scene.render.resolution_percentage = 100
-          scene.render.image_settings.file_format = "JPEG"
-          scene.render.image_settings.quality = 92
-          scene.render.use_overwrite = False
-          scene.render.use_persistent_data = True
-          scene.render.use_freestyle = False  # Disabled for 3x speed & zero warnings
-          scene.render.use_motion_blur = True
-          scene.render.motion_blur_shutter = 0.55
-          
-          scene.render.engine = "CYCLES"
-          scene.cycles.use_denoising = True
-          scene.cycles.use_adaptive_sampling = True
-          
-          if MODE == "CPU":
-              scene.render.resolution_x = 540
-              scene.render.resolution_y = 960
-              scene.cycles.device = "CPU"
-              scene.cycles.samples = 6
-              scene.cycles.adaptive_threshold = 0.08
-              scene.cycles.max_bounces = 2
-              scene.cycles.diffuse_bounces = 1
-              scene.cycles.glossy_bounces = 1
-              print("[CPU-FAST] 540x960, 6 samples + OIDN, Freestyle OFF", flush=True)
-          else:
-              scene.render.resolution_x = 720
-              scene.render.resolution_y = 1280
-              scene.cycles.samples = 16
-              scene.cycles.adaptive_threshold = 0.05
-              scene.cycles.max_bounces = 3
-              scene.cycles.diffuse_bounces = 2
-              scene.cycles.glossy_bounces = 1
-              gpu_ok = False
-              try:
-                  prefs = bpy.context.preferences.addons["cycles"].preferences
-                  for backend in ("OPTIX", "CUDA"):
-                      try:
-                          prefs.compute_device_type = backend
-                          prefs.get_devices()
-                          gpus = [d for d in prefs.devices if d.type != "CPU"]
-                          if gpus:
-                              for d in prefs.devices:
-                                  d.use = (d.type != "CPU")
-                              scene.cycles.device = "GPU"
-                              gpu_ok = True
-                              print(f"[GPU-TURBO] Active Cycles {backend} ({len(gpus)} GPU), Freestyle OFF", flush=True)
-                              break
-                      except Exception as exc:
-                          print(f"[GPU-TURBO] {backend} skip: {exc}", flush=True)
-              except Exception as exc:
-                  print(f"[GPU-TURBO] prefs skip: {exc}", flush=True)
-              if not gpu_ok:
-                  scene.cycles.device = "CPU"
-                  scene.cycles.samples = 8
-                  print("[WARN] GPU not detected, falling back to CPU", flush=True)
-          
-          # Vibrant High-Contrast AgX Color
-          try:
-              scene.view_settings.view_transform = "AgX"
-              scene.view_settings.look = "AgX - High Contrast"
-          except Exception:
-              pass
-          scene.view_settings.exposure = 0.40
-          
-          # Sunset Backdrop
-          world = scene.world or bpy.data.worlds.new("ZelvaWorld")
-          scene.world = world
-          world.use_nodes = True
-          wn = world.node_tree.nodes
-          wl = world.node_tree.links
-          wn.clear()
-          w_out = wn.new("ShaderNodeOutputWorld")
-          w_bg = wn.new("ShaderNodeBackground")
-          w_bg.inputs["Color"].default_value = (0.14, 0.16, 0.34, 1.0)
-          w_bg.inputs["Strength"].default_value = 0.95
-          wl.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
-          
-          def add_light(name, ltype, energy, color, loc, rot_deg=(0, 0, 0)):
-              ld = bpy.data.lights.new(name=name, type=ltype)
-              ld.energy = energy
-              ld.color = color
-              lo = bpy.data.objects.new(name=name, object_data=ld)
-              scene.collection.objects.link(lo)
-              lo.location = loc
-              lo.rotation_euler = tuple(math.radians(a) for a in rot_deg)
-          
-          add_light("GoldenSun", "SUN", 4.8, (1.0, 0.76, 0.45), (10, -9, 14), (50, 0, 38))
-          add_light("TealRim", "SUN", 2.1, (0.25, 0.78, 1.0), (-9, 10, 6), (62, 0, -140))
-          add_light("CoralFill", "POINT", 480.0, (1.0, 0.32, 0.45), (-3.0, -4.0, 3.5))
-          
-          def tjs_to_b(x, y, z):
-              return Vector((x, -z, y))
-          
-          def import_glb(fname, name, scale, loc, rot_z=0.0):
-              fp = os.path.join(ASSETS_DIR, fname)
-              assert os.path.exists(fp), f"Asset missing: {fp}"
-              before = set(bpy.data.objects)
-              bpy.ops.import_scene.gltf(filepath=fp)
-              objs = [o for o in bpy.data.objects if o not in before]
-              root = bpy.data.objects.new(name, None)
-              scene.collection.objects.link(root)
-              for o in objs:
-                  if o.parent is None:
-                      o.parent = root
-              root.scale = (scale, scale, scale)
-              root.location = loc
-              root.rotation_euler = (0.0, 0.0, rot_z)
-              print(f"[ASSET] Loaded {fname} -> {name} ({len(objs)} objs)", flush=True)
-              return root
-          
-          import_glb("LittlestTokyo.glb", "EnvCity", 0.024, tjs_to_b(0.0, 3.9, -3.2))
-          hero = import_glb("Soldier.glb", "Hero3D", 1.12, tjs_to_b(0.0, 0.0, 0.0), rot_z=math.pi)
-          rival = import_glb("RobotExpressive.glb", "Rival3D", 0.42, tjs_to_b(1.25, 0.0, -1.65), rot_z=-math.pi * 0.65)
-          
-          for fr, hz in ((1, 0.0), (43, 0.0), (125, -0.7), (204, -1.65), (480, -1.65)):
-              hero.location = tjs_to_b(0.0, 0.0, hz)
-              hero.keyframe_insert(data_path="location", frame=fr)
-          
-          # Foreground 3D Parallax Pillar + Glowing Lantern
-          bpy.ops.mesh.primitive_cylinder_add(radius=0.12, depth=4.8, location=tjs_to_b(1.65, 2.4, 1.35))
-          p_obj = bpy.context.active_object
-          p_mat = bpy.data.materials.new("PillarDark")
-          p_mat.use_nodes = True
-          p_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.04, 0.06, 0.12, 1.0)
-          p_obj.data.materials.append(p_mat)
-          
-          bpy.ops.mesh.primitive_uv_sphere_add(radius=0.24, location=tjs_to_b(1.65, 4.85, 1.35))
-          l_obj = bpy.context.active_object
-          l_mat = bpy.data.materials.new("LanternGlow")
-          l_mat.use_nodes = True
-          bsdf = l_mat.node_tree.nodes["Principled BSDF"]
-          bsdf.inputs["Base Color"].default_value = (1.0, 0.9, 0.35, 1.0)
-          bsdf.inputs["Emission Color"].default_value = (1.0, 0.85, 0.25, 1.0)
-          bsdf.inputs["Emission Strength"].default_value = 9.0
-          l_obj.data.materials.append(l_mat)
-          
-          # EXACT 14-Move Zelva Camera Choreography
-          cam_data = bpy.data.cameras.new("ZelvaCam")
-          cam_data.clip_start = 0.1
-          cam_data.clip_end = 200.0
-          cam_data.sensor_fit = "VERTICAL"
-          cam_obj = bpy.data.objects.new("ZelvaCam", cam_data)
-          scene.collection.objects.link(cam_obj)
-          scene.camera = cam_obj
-          
-          KEYFRAMES = [
-              (0.00,  0.00, 1.72,  1.28,  0.00, 1.66,  0.00, 34.0,  0.0, False, 0.00),
-              (1.15,  0.18, 1.68,  1.02,  0.00, 1.66,  0.00, 31.0, -3.0, False, 0.00),
-              (1.50,  2.15, 1.85,  1.75,  0.00, 1.55,  0.00, 48.0,  8.5, True,  0.05),
-              (2.75,  1.65, 1.65,  2.35,  0.00, 1.52, -0.15, 44.0,  4.0, False, 0.00),
-              (3.15, -2.05, 1.45,  1.90,  0.00, 1.55, -0.25, 40.0, -9.0, True,  0.06),
-              (4.55, -1.85, 1.60,  1.35,  0.00, 1.55, -0.50, 38.0, -3.5, False, 0.00),
-              (4.95,  2.25, 1.95,  1.55,  0.00, 1.50, -0.70, 52.0,  9.5, True,  0.07),
-              (6.35,  2.40, 2.35,  0.30,  0.00, 1.48, -0.95, 46.0,  3.0, False, 0.00),
-              (6.75, -1.10, 1.15, -0.05,  0.00, 1.55, -1.15, 34.0, -8.0, True,  0.06),
-              (8.15, -1.35, 1.35, -0.45,  0.00, 1.55, -1.40, 36.0, -2.5, False, 0.00),
-              (8.55,  0.65, 1.78, -0.25,  1.15, 1.62, -1.65, 38.0,  7.5, True,  0.06),
-              (10.10, 0.45, 1.72, -0.55,  1.15, 1.62, -1.65, 33.0,  2.0, False, 0.00),
-              (10.50,-1.85, 1.68, -2.65,  0.45, 1.58, -1.65, 46.0, -8.5, True,  0.05),
-              (12.10, 0.15, 1.85, -3.15,  0.45, 1.58, -1.65, 44.0, -2.0, False, 0.00),
-              (12.55, 2.55, 1.50, -1.85,  0.10, 1.58, -1.65, 42.0,  8.0, True,  0.05),
-              (14.20, 1.95, 1.60, -0.15,  0.00, 1.60, -1.65, 40.0,  2.5, False, 0.00),
-              (14.60,-0.22, 1.68, -0.52,  0.00, 1.64, -1.65, 28.0, -5.0, True,  0.09),
-              (16.05, 0.12, 1.66, -0.68,  0.00, 1.64, -1.65, 30.0,  0.0, False, 0.00),
-              (16.50, 2.85, 2.95,  1.20,  0.30, 1.60, -1.65, 50.0,  6.5, True,  0.05),
-              (20.00, 4.40, 4.20,  3.20,  0.25, 1.75, -1.65, 48.0,  0.0, False, 0.00),
-          ]
-          
-          def snappy_ease(x, is_burst):
-              if not is_burst:
-                  return x * x * (3.0 - 2.0 * x)
-              return 0.5 * ((2.0 * x) ** 3.2) if x < 0.5 else 1.0 - 0.5 * ((2.0 * (1.0 - x)) ** 3.2)
-          
-          for fr in range(1, 481):
-              t = (fr - 1) / 24.0
-              idx = 0
-              while idx < len(KEYFRAMES) - 2 and t > KEYFRAMES[idx + 1][0]:
-                  idx += 1
-              a, b = KEYFRAMES[idx], KEYFRAMES[idx + 1]
-              raw = (t - a[0]) / max(0.001, b[0] - a[0])
-              u = snappy_ease(raw, b[9])
-              cx = a[1] + (b[1] - a[1]) * u
-              cy = a[2] + (b[2] - a[2]) * u
-              cz = a[3] + (b[3] - a[3]) * u
-              tx = a[4] + (b[4] - a[4]) * u
-              ty = a[5] + (b[5] - a[5]) * u
-              tz = a[6] + (b[6] - a[6]) * u
-              fov = a[7] + (b[7] - a[7]) * u
-              roll = a[8] + (b[8] - a[8]) * u
-              if b[10] > 0.0 and raw > 0.72:
-                  decay = 1.0 - (raw - 0.72) / 0.28
-                  cx += math.sin(t * 95.0) * b[10] * decay
-                  cy += math.cos(t * 110.0) * b[10] * 0.75 * decay
-              pos = tjs_to_b(cx, cy, cz)
-              tgt = tjs_to_b(tx, ty, tz)
-              cam_obj.location = pos
-              cam_obj.rotation_euler = (tgt - pos).to_track_quat("-Z", "Y").to_euler()
-              cam_obj.rotation_euler.rotate_axis("Z", math.radians(roll))
-              cam_data.angle = math.radians(fov)
-              cam_obj.keyframe_insert(data_path="location", frame=fr)
-              cam_obj.keyframe_insert(data_path="rotation_euler", frame=fr)
-              cam_data.keyframe_insert(data_path="lens", frame=fr)
-          
-          scene.render.filepath = os.path.join(FRAMES_DIR, "frame_")
-          print("[RENDER] Starting 480-frame render (Freestyle OFF)...", flush=True)
-          bpy.ops.render.render(animation=True)
-          print("[OK] Full 480-frame render complete!", flush=True)
-          BLENDER_EOF
-          $HOME/zelva/blender/blender --background --python-exit-code 1 --python $HOME/zelva/scene.py -- --mode CPU --workdir $HOME/zelva
-          ls -1 $HOME/zelva/frames/frame_*.jpg | wc -l
+          cat << 'HTML_EOF' > $HOME/zelva_render/scene.html
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8" />
+            <style>
+              html, body { margin: 0; padding: 0; width: 720px; height: 1280px; overflow: hidden; background: #38bdf8; }
+              canvas { display: block; width: 720px; height: 1280px; }
+            </style>
+            <script src="./three.min.js"></script>
+          </head>
+          <body>
+            <canvas id="c" width="720" height="1280"></canvas>
+            <script>
+              const PLAN = {
+                "engine": "zelva_camera_director_v1",
+                "aspect_ratio": "9:16",
+                "fps": 30,
+                "total_duration_sec": 9.7,
+                "signature_palette": "zelva",
+                "shots": [
+                  { "shot": 1, "start_sec": 0.0, "end_sec": 1.6, "move": "CRASH_ZOOM",     "target": "heroA", "snappiness_pct": 90, "fov_deg": 38, "shake_pct": 5,  "dutch_roll_deg": -4 },
+                  { "shot": 2, "start_sec": 1.6, "end_sec": 3.0, "move": "WHIP_PAN",       "target": "heroB", "snappiness_pct": 20, "fov_deg": 44, "shake_pct": 0,  "dutch_roll_deg": 6 },
+                  { "shot": 3, "start_sec": 3.0, "end_sec": 5.4, "move": "ORBIT_180",      "target": "heroA", "snappiness_pct": 75, "fov_deg": 33, "shake_pct": 0,  "dutch_roll_deg": 0 },
+                  { "shot": 4, "start_sec": 5.4, "end_sec": 6.1, "move": "DUTCH_HERO",     "target": "heroA", "snappiness_pct": 35, "fov_deg": 36, "shake_pct": 45, "dutch_roll_deg": -12 },
+                  { "shot": 5, "start_sec": 6.1, "end_sec": 7.5, "move": "IMPACT_SHAKE",   "target": "heroB", "snappiness_pct": 95, "fov_deg": 34, "shake_pct": 85, "dutch_roll_deg": 8 },
+                  { "shot": 6, "start_sec": 7.5, "end_sec": 9.7, "move": "SNAP_PULL_BACK", "target": "wide",  "snappiness_pct": 30, "fov_deg": 56, "shake_pct": 0,  "dutch_roll_deg": 0 }
+                ]
+              };
 
-      - name: Synthesize Synced Whoosh Audio & Export Crisp 720x1280 MP4
+              const TARGET_POS = {
+                heroA: { x: -1.15, y: 1.55, z: 0.2 },
+                heroB: { x:  1.25, y: 1.50, z: -0.35 },
+                both:  { x:  0.05, y: 1.45, z: -0.1 },
+                wide:  { x:  0.0,  y: 1.75, z: -1.2 }
+              };
+
+              const canvas = document.getElementById('c');
+              const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+              renderer.setSize(720, 1280, false);
+              renderer.setPixelRatio(1);
+              renderer.shadowMap.enabled = true;
+              renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+              renderer.toneMapping = THREE.ACESFilmicToneMapping;
+              renderer.toneMappingExposure = 1.08;
+
+              const scene = new THREE.Scene();
+              scene.background = new THREE.Color(0x38bdf8);
+              scene.fog = new THREE.Fog(0x7dd3fc, 13, 36);
+
+              const camera = new THREE.PerspectiveCamera(45, 720 / 1280, 0.1, 140);
+
+              // Vibrant 3-point Zelva studio lighting
+              scene.add(new THREE.HemisphereLight(0xffffff, 0x38bdf8, 0.92));
+
+              const sunLight = new THREE.DirectionalLight(0xfff7ed, 1.45);
+              sunLight.position.set(7, 13, 8);
+              sunLight.castShadow = true;
+              sunLight.shadow.mapSize.set(2048, 2048);
+              sunLight.shadow.camera.near = 1;
+              sunLight.shadow.camera.far = 40;
+              sunLight.shadow.camera.left = -10;
+              sunLight.shadow.camera.right = 10;
+              sunLight.shadow.camera.top = 10;
+              sunLight.shadow.camera.bottom = -10;
+              scene.add(sunLight);
+
+              const rimLight = new THREE.DirectionalLight(0x22d3ee, 0.9);
+              rimLight.position.set(-8, 6, -7);
+              scene.add(rimLight);
+
+              // Ground + Stylized Grid + Podium Ring
+              const floor = new THREE.Mesh(
+                new THREE.CircleGeometry(32, 64),
+                new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.68, metalness: 0.04 })
+              );
+              floor.rotation.x = -Math.PI / 2;
+              floor.receiveShadow = true;
+              scene.add(floor);
+
+              const grid = new THREE.GridHelper(34, 34, 0xf59e0b, 0xf59e0b);
+              grid.position.y = 0.015;
+              grid.material.opacity = 0.25;
+              grid.material.transparent = true;
+              scene.add(grid);
+
+              const stageRing = new THREE.Mesh(
+                new THREE.RingGeometry(2.55, 2.8, 64),
+                new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+              );
+              stageRing.rotation.x = -Math.PI / 2;
+              stageRing.position.y = 0.02;
+              scene.add(stageRing);
+
+              // Stylized Volumetric 3D Character with expressive face & limbs
+              function buildCharacter(bodyColor, accentColor, x, z, rotY) {
+                const g = new THREE.Group();
+                g.position.set(x, 0, z);
+                g.rotation.y = rotY;
+
+                const bodyMat   = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.32, metalness: 0.06 });
+                const darkMat   = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45 });
+                const skinMat   = new THREE.MeshStandardMaterial({ color: 0xffedd5, roughness: 0.38 });
+                const accentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.28 });
+                const shoeMat   = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 });
+                const mouthMat  = new THREE.MeshStandardMaterial({ color: 0xbe123c, roughness: 0.4 });
+
+                // Legs + Shoes
+                const legGeo = new THREE.CylinderGeometry(0.14, 0.12, 0.72, 20);
+                const legL = new THREE.Mesh(legGeo, darkMat); legL.position.set(-0.2, 0.38, 0); legL.castShadow = true; g.add(legL);
+                const legR = new THREE.Mesh(legGeo, darkMat); legR.position.set( 0.2, 0.38, 0); legR.castShadow = true; g.add(legR);
+                const shoeGeo = new THREE.BoxGeometry(0.24, 0.12, 0.38);
+                const shoeL = new THREE.Mesh(shoeGeo, shoeMat); shoeL.position.set(-0.2, 0.06, 0.07); shoeL.castShadow = true; g.add(shoeL);
+                const shoeR = new THREE.Mesh(shoeGeo, shoeMat); shoeR.position.set( 0.2, 0.06, 0.07); shoeR.castShadow = true; g.add(shoeR);
+
+                // Torso
+                const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.39, 0.33, 0.94, 24), bodyMat);
+                torso.position.y = 1.18;
+                torso.castShadow = true;
+                g.add(torso);
+
+                // Collar / Backpack detail (so 180-degree orbit behind the character looks awesome!)
+                const pack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.56, 0.22), accentMat);
+                pack.position.set(0, 1.24, -0.36);
+                pack.castShadow = true;
+                g.add(pack);
+
+                // Arms pivoted at shoulder
+                const armGeo = new THREE.CylinderGeometry(0.11, 0.10, 0.68, 16);
+                const armL = new THREE.Group(); armL.position.set(-0.48, 1.48, 0);
+                const armLMesh = new THREE.Mesh(armGeo, bodyMat); armLMesh.position.y = -0.30; armLMesh.castShadow = true; armL.add(armLMesh);
+                const handL = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 14), skinMat); handL.position.y = -0.66; armL.add(handL);
+                armL.rotation.z = 0.22;
+                g.add(armL);
+
+                const armR = new THREE.Group(); armR.position.set(0.48, 1.48, 0);
+                const armRMesh = new THREE.Mesh(armGeo, bodyMat); armRMesh.position.y = -0.30; armRMesh.castShadow = true; armR.add(armRMesh);
+                const handR = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 14), skinMat); handR.position.y = -0.66; armR.add(handR);
+                armR.rotation.z = -0.22;
+                g.add(armR);
+
+                // Head Group
+                const headGroup = new THREE.Group();
+                headGroup.position.set(0, 1.96, 0);
+                const head = new THREE.Mesh(new THREE.SphereGeometry(0.37, 28, 28), skinMat);
+                head.castShadow = true;
+                headGroup.add(head);
+
+                const cap = new THREE.Mesh(new THREE.SphereGeometry(0.388, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.52), accentMat);
+                cap.position.y = 0.04;
+                headGroup.add(cap);
+                const brim = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.055, 0.30), accentMat);
+                brim.position.set(0, 0.07, 0.33);
+                headGroup.add(brim);
+
+                // Eyes + Eyebrows + Talking Mouth
+                const eyeGeo = new THREE.SphereGeometry(0.055, 14, 14);
+                const eyeL = new THREE.Mesh(eyeGeo, darkMat); eyeL.position.set(-0.125, 0.0, 0.34); headGroup.add(eyeL);
+                const eyeR = new THREE.Mesh(eyeGeo, darkMat); eyeR.position.set( 0.125, 0.0, 0.34); headGroup.add(eyeR);
+
+                const browGeo = new THREE.BoxGeometry(0.14, 0.036, 0.045);
+                const browL = new THREE.Mesh(browGeo, darkMat); browL.position.set(-0.125, 0.11, 0.35); browL.rotation.z = 0.14; headGroup.add(browL);
+                const browR = new THREE.Mesh(browGeo, darkMat); browR.position.set( 0.125, 0.11, 0.35); browR.rotation.z = -0.14; headGroup.add(browR);
+
+                const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.045, 0.04), mouthMat);
+                mouth.position.set(0, -0.14, 0.345);
+                headGroup.add(mouth);
+
+                g.add(headGroup);
+                g.userData = { headGroup, armL, armR, eyeL, eyeR, browL, browR, mouth };
+                scene.add(g);
+                return g;
+              }
+
+              const heroA = buildCharacter(0xfacc15, 0x0f172a, -1.15,  0.20,  0.28);
+              const heroB = buildCharacter(0xf43f5e, 0x0ea5e9,  1.25, -0.35, -0.35);
+
+              // Background City Skyline safely placed on outer ring (radius >= 11 so Orbit 180 never clips!)
+              const bldgMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
+              const winMat  = new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 0.55 });
+              for (let i = 0; i < 16; i++) {
+                const angle = (i / 16) * Math.PI * 2;
+                const dist = 12.5 + (i % 3) * 2.4;
+                const h = 3.5 + ((i * 2.1) % 6.2);
+                const w = 1.7 + (i % 2) * 0.8;
+                const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), bldgMat);
+                b.position.set(Math.sin(angle) * dist, h / 2, Math.cos(angle) * dist);
+                b.castShadow = true;
+                b.receiveShadow = true;
+                scene.add(b);
+
+                const strip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.72, 0.24, w + 0.05), winMat);
+                strip.position.set(b.position.x, h - 0.65, b.position.z);
+                scene.add(strip);
+              }
+
+              // Floating 3D Parallax Props
+              const propMat = new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.35, metalness: 0.1 });
+              const floaters = [];
+              [[-3.6, 2.5, -2.6], [3.8, 2.9, -2.3], [-2.9, 0.6, 2.5], [3.1, 0.7, 2.2], [0, 4.0, -3.8], [0.2, 2.9, 4.8]].forEach((c, idx) => {
+                const geo = idx % 2 === 0 ? new THREE.OctahedronGeometry(0.32, 0) : new THREE.TorusGeometry(0.28, 0.09, 14, 28);
+                const m = new THREE.Mesh(geo, propMat);
+                m.position.set(c[0], c[1], c[2]);
+                m.castShadow = true;
+                scene.add(m);
+                floaters.push({ mesh: m, baseY: c[1], phase: idx * 1.3 });
+              });
+
+              function snappyEase(t, snapPct) {
+                const power = 1.5 + (snapPct / 100) * 5.0;
+                return 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), power);
+              }
+
+              function computeCameraForShot(shot, localProgress, timeSec) {
+                const tgt = TARGET_POS[shot.target] || TARGET_POS.heroA;
+                const e = snappyEase(localProgress, shot.snappiness_pct);
+                const pos = new THREE.Vector3();
+                const look = new THREE.Vector3(tgt.x, tgt.y, tgt.z);
+                let fov = shot.fov_deg;
+                let roll = shot.dutch_roll_deg;
+
+                switch (shot.move) {
+                  case 'CRASH_ZOOM': {
+                    const startZ = tgt.z + 6.4;
+                    const endZ   = tgt.z + 2.35;
+                    pos.set(tgt.x + (1 - e) * 0.7, tgt.y + 0.15 + (1 - e) * 0.4, startZ + (endZ - startZ) * e);
+                    fov = shot.fov_deg + (1 - e) * 14;
+                    break;
+                  }
+                  case 'WHIP_PAN': {
+                    const sweepAngle = (1 - e) * 1.15;
+                    const rad = 3.8;
+                    pos.set(tgt.x + Math.sin(sweepAngle) * rad, tgt.y + 0.1, tgt.z + Math.cos(sweepAngle) * rad);
+                    look.x = tgt.x + (1 - e) * 2.2;
+                    roll = shot.dutch_roll_deg + Math.sin(localProgress * Math.PI) * 8;
+                    break;
+                  }
+                  case 'ORBIT_180': {
+                    const ang = Math.PI * e;
+                    const rad = 3.75 - Math.sin(localProgress * Math.PI) * 0.45;
+                    pos.set(
+                      tgt.x + Math.sin(ang) * rad,
+                      tgt.y + 0.22 + Math.sin(localProgress * Math.PI) * 0.45,
+                      tgt.z + Math.cos(ang) * rad
+                    );
+                    fov = shot.fov_deg + Math.sin(localProgress * Math.PI) * 6;
+                    break;
+                  }
+                  case 'DUTCH_HERO': {
+                    pos.set(tgt.x - 0.65 + e * 0.9, 0.55 + e * 0.55, tgt.z + 3.4 - e * 0.8);
+                    look.y = tgt.y + 0.25;
+                    roll = shot.dutch_roll_deg * e;
+                    break;
+                  }
+                  case 'IMPACT_SHAKE': {
+                    const pulse = Math.sin(localProgress * Math.PI);
+                    pos.set(tgt.x, tgt.y + 0.08, tgt.z + 2.85 - pulse * 0.55);
+                    fov = shot.fov_deg - pulse * 6;
+                    break;
+                  }
+                  case 'SNAP_PULL_BACK': {
+                    const startZ = tgt.z + 2.2;
+                    const endZ   = tgt.z + 7.2;
+                    pos.set(tgt.x * (1 - e * 0.6), tgt.y + 0.1 + e * 1.35, startZ + (endZ - startZ) * e);
+                    fov = shot.fov_deg - (1 - e) * 10;
+                    break;
+                  }
+                }
+
+                const shakeAmt = (shot.shake_pct / 100) * 0.16 * (shot.move === 'IMPACT_SHAKE' ? Math.exp(-localProgress * 2.2) : Math.exp(-Math.abs(localProgress - 0.22) * 5));
+                if (shakeAmt > 0.001) {
+                  pos.x += Math.sin(timeSec * 58) * shakeAmt;
+                  pos.y += Math.cos(timeSec * 71) * shakeAmt * 0.85;
+                  roll  += Math.sin(timeSec * 49) * shakeAmt * 22;
+                }
+                return { pos, look, fov, roll };
+              }
+
+              // Deterministic per-frame render entry point called by Playwright
+              window.renderFrameAt = function (tSec) {
+                let activeShot = PLAN.shots[PLAN.shots.length - 1];
+                let localT = 1.0;
+                for (const s of PLAN.shots) {
+                  if (tSec <= s.end_sec || s === PLAN.shots[PLAN.shots.length - 1]) {
+                    activeShot = s;
+                    localT = Math.min(1, Math.max(0, (tSec - s.start_sec) / Math.max(0.05, s.end_sec - s.start_sec)));
+                    break;
+                  }
+                }
+
+                // Animate expressive characters
+                const blinkA = (Math.sin(tSec * 2.1) > 0.96) ? 0.15 : 1.0;
+                heroA.position.y = Math.sin(tSec * 3.4) * 0.045;
+                heroA.userData.headGroup.rotation.y = Math.sin(tSec * 2.2) * 0.26;
+                heroA.userData.headGroup.rotation.x = Math.sin(tSec * 3.8) * 0.08;
+                heroA.userData.armL.rotation.x = Math.sin(tSec * 4.5) * 0.32;
+                heroA.userData.armR.rotation.x = -Math.sin(tSec * 4.5) * 0.32;
+                heroA.userData.eyeL.scale.y = blinkA;
+                heroA.userData.eyeR.scale.y = blinkA;
+                heroA.userData.mouth.scale.y = 0.6 + Math.abs(Math.sin(tSec * 10.5)) * 1.4;
+
+                const blinkB = (Math.cos(tSec * 1.9) > 0.96) ? 0.15 : 1.0;
+                heroB.position.y = Math.cos(tSec * 3.1) * 0.045;
+                heroB.userData.headGroup.rotation.y = -Math.sin(tSec * 2.0) * 0.28;
+                heroB.userData.armL.rotation.x = -Math.sin(tSec * 4.0) * 0.26;
+                heroB.userData.armR.rotation.x = Math.sin(tSec * 4.0) * 0.26;
+                heroB.userData.eyeL.scale.y = blinkB;
+                heroB.userData.eyeR.scale.y = blinkB;
+                heroB.userData.mouth.scale.y = 0.5 + Math.abs(Math.cos(tSec * 9.0)) * 1.3;
+
+                floaters.forEach(f => {
+                  f.mesh.position.y = f.baseY + Math.sin(tSec * 2.2 + f.phase) * 0.24;
+                  f.mesh.rotation.y = tSec * 0.95 + f.phase;
+                  f.mesh.rotation.x = tSec * 0.6;
+                });
+
+                const cam = computeCameraForShot(activeShot, localT, tSec);
+                camera.position.copy(cam.pos);
+                camera.fov = cam.fov;
+                camera.updateProjectionMatrix();
+                camera.lookAt(cam.look);
+                camera.rotateZ(THREE.MathUtils.degToRad(cam.roll));
+
+                renderer.render(scene, camera);
+                return true;
+              };
+
+              window.renderFrameAt(0);
+              window.__READY__ = true;
+            </script>
+          </body>
+          </html>
+          HTML_EOF
+
+      - name: Render 291 Frames (720x1280 @ 30fps) via Playwright WebGL
         run: |
           python3 - << 'PY_EOF'
-          import os, wave, math, struct, random
-          sr, dur = 44100, 20.0
-          n = int(sr * dur)
-          bursts = (1.35, 3.0, 4.8, 6.6, 8.4, 10.35, 12.35, 14.45, 16.35)
-          rng = random.Random(42)
-          frames = bytearray()
-          for i in range(n):
-              t = i / sr
-              v = 0.13 * math.sin(2 * math.pi * 65.4 * t) + 0.08 * math.sin(2 * math.pi * 98.0 * t)
-              w = 0.0
-              for bt in bursts:
-                  d = (t - bt) / 0.16
-                  if abs(d) < 3.5:
-                      w += math.exp(-d * d)
-              if w > 0.0:
-                  v += w * rng.uniform(-1.0, 1.0) * 0.40
-              v = max(-0.95, min(0.95, v))
-              frames.extend(struct.pack("<h", int(v * 32767)))
-          wav_path = os.path.expanduser("~/zelva/audio.wav")
-          os.makedirs(os.path.dirname(wav_path), exist_ok=True)
-          with wave.open(wav_path, "wb") as wf:
-              wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(sr); wf.writeframes(frames)
-          print("AUDIO_OK:", os.path.getsize(wav_path))
-          PY_EOF
-          ffmpeg -y -framerate 24 -i $HOME/zelva/frames/frame_%04d.jpg -i $HOME/zelva/audio.wav             -vf "scale=720:1280:flags=lanczos,eq=contrast=1.08:saturation=1.18,unsharp=5:5:0.6:5:5:0.0"             -c:v libx264 -pix_fmt yuv420p -crf 17 -preset medium             -c:a aac -b:a 192k -shortest -movflags +faststart $HOME/zelva/zelva_3d_20s_github.mp4
-          ls -lh $HOME/zelva/zelva_3d_20s_github.mp4
+          import os, threading, time
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          from playwright.sync_api import sync_playwright
 
-      - name: Upload Finished MP4 Video Artifact
+          WORK_DIR = os.path.expanduser("~/zelva_render")
+          FRAMES_DIR = os.path.join(WORK_DIR, "frames")
+          FPS = 30
+          TOTAL_SEC = 9.7
+          TOTAL_FRAMES = int(round(TOTAL_SEC * FPS))  # 291 frames
+
+          os.chdir(WORK_DIR)
+          class QuietHandler(SimpleHTTPRequestHandler):
+              def log_message(self, format, *args): pass
+
+          server = ThreadingHTTPServer(("127.0.0.1", 8765), QuietHandler)
+          threading.Thread(target=server.serve_forever, daemon=True).start()
+
+          t0 = time.time()
+          with sync_playwright() as p:
+              browser = p.chromium.launch(
+                  headless=True,
+                  args=[
+                      "--use-gl=angle",
+                      "--use-angle=swiftshader",
+                      "--enable-webgl",
+                      "--ignore-gpu-blocklist",
+                      "--no-sandbox",
+                  ],
+              )
+              page = browser.new_page(viewport={"width": 720, "height": 1280})
+              page.goto("http://127.0.0.1:8765/scene.html", wait_until="networkidle")
+              page.wait_for_function("window.__READY__ === true", timeout=30000)
+
+              for f in range(TOTAL_FRAMES):
+                  t_sec = f / FPS
+                  page.evaluate("t => window.renderFrameAt(t)", t_sec)
+                  out_path = os.path.join(FRAMES_DIR, f"frame_{f:04d}.jpg")
+                  page.screenshot(path=out_path, type="jpeg", quality=92)
+                  if f % 30 == 0 or f == TOTAL_FRAMES - 1:
+                      print(f"Rendered frame {f+1}/{TOTAL_FRAMES} ({t_sec:.2f}s) - elapsed {time.time()-t0:.1f}s", flush=True)
+
+              browser.close()
+          server.shutdown()
+          print("All frames rendered cleanly!")
+          PY_EOF
+
+      - name: Synthesize Synced Whoosh/Impact Audio & Encode Final MP4
+        run: |
+          python3 - << 'PY_EOF'
+          import math, os, random, struct, subprocess, wave
+
+          WORK_DIR = os.path.expanduser("~/zelva_render")
+          WAV_PATH = os.path.join(WORK_DIR, "audio.wav")
+          MP4_PATH = os.path.join(WORK_DIR, "zelva_director_9s_final.mp4")
+
+          SR = 44100
+          DUR = 9.7
+          N = int(SR * DUR)
+          buf = [0.0] * N
+          rng = random.Random(42)
+
+          # Synced transitions from user's exact JSON shot list
+          cues = [
+              (0.0, "CRASH_ZOOM"),
+              (1.6, "WHIP_PAN"),
+              (3.0, "ORBIT_180"),
+              (5.4, "DUTCH_HERO"),
+              (6.1, "IMPACT_SHAKE"),
+              (7.5, "SNAP_PULL_BACK"),
+          ]
+
+          # Subtle energetic background bass pulse (120 BPM)
+          for i in range(N):
+              t = i / SR
+              beat = (t * 2.0) % 1.0
+              env = math.exp(-beat * 9.0)
+              buf[i] += 0.08 * env * math.sin(2 * math.pi * 62.0 * t)
+
+          # Add whoosh + punch on every camera transition
+          for start_t, move in cues:
+              s0 = int(start_t * SR)
+              whoosh_len = int(0.28 * SR)
+              lp = 0.0
+              for j in range(whoosh_len):
+                  idx = s0 + j
+                  if idx >= N: break
+                  u = j / whoosh_len
+                  env = math.sin(math.pi * u) ** 1.4
+                  alpha = 0.05 + 0.35 * (u if move == "CRASH_ZOOM" else (1.0 - u))
+                  lp = lp + alpha * (rng.uniform(-1.0, 1.0) - lp)
+                  buf[idx] += 0.32 * env * lp
+
+              if move in ("CRASH_ZOOM", "DUTCH_HERO", "IMPACT_SHAKE"):
+                  sub_len = int(0.18 * SR)
+                  for j in range(sub_len):
+                      idx = s0 + j
+                      if idx >= N: break
+                      u = j / sub_len
+                      freq = 145.0 * (0.28 ** u)
+                      env = math.exp(-u * 5.0)
+                      buf[idx] += 0.42 * env * math.sin(2 * math.pi * freq * (j / SR))
+
+          with wave.open(WAV_PATH, "w") as wf:
+              wf.setnchannels(1)
+              wf.setsampwidth(2)
+              wf.setframerate(SR)
+              raw = bytearray()
+              for x in buf:
+                  v = max(-0.95, min(0.95, x))
+                  raw += struct.pack("<h", int(v * 32767))
+              wf.writeframes(raw)
+
+          subprocess.run([
+              "ffmpeg", "-y",
+              "-framerate", "30",
+              "-i", os.path.join(WORK_DIR, "frames", "frame_%04d.jpg"),
+              "-i", WAV_PATH,
+              "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "19", "-preset", "medium",
+              "-c:a", "aac", "-b:a", "192k", "-shortest",
+              MP4_PATH
+          ], check=True)
+          print("Final MP4 ready:", MP4_PATH, os.path.getsize(MP4_PATH), "bytes")
+          PY_EOF
+
+      - name: Upload Finished 9.7s MP4 Video Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zelva-3d-20s-video
-          path: ~/zelva/zelva_3d_20s_github.mp4
-          retention-days: 14
+          name: zelva-director-9s-video
+          path: ~/zelva_render/zelva_director_9s_final.mp4
+          retention-days: 7
